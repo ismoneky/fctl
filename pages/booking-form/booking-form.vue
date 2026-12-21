@@ -134,13 +134,11 @@
 					<view class="passenger-card-header" v-if="idx > 0">
 						<text class="passenger-card-label">同行人</text>
 						<view class="passenger-card-actions">
-							<!-- 儿童/老人：编辑（重开弹窗原位替换） -->
-							<text v-if="p.passengerType === 'child' || p.passengerType === 'senior'" class="passenger-edit-btn" @click="openChildSeniorPopup('edit', p._key)">编辑</text>
 							<text class="passenger-delete-btn" @click="removePassenger(p._key)">删除</text>
 						</view>
 					</view>
 					<!-- 身份证与年龄状态标签（人员类型标签不在页面展示） -->
-					<view class="passenger-tags" v-if="getAgeFreeLabel(p) || p.idCardUnavailable || ageMismatchMap[p._key]">
+					<view class="passenger-tags" v-if="idx === 0 && (getAgeFreeLabel(p) || p.idCardUnavailable || ageMismatchMap[p._key])">
 						<text v-if="getAgeFreeLabel(p)" class="passenger-age-free-tag">{{ getAgeFreeLabel(p) }}</text>
 						<text v-if="p.idCardUnavailable" class="passenger-unavailable-tag">未提供身份证号 · 按正常价格收费 · 暂时无法投保</text>
 						<!-- 类型与年龄不符（含预约日期变化后的重算）：标红并阻止提交 -->
@@ -177,14 +175,14 @@
 					<view class="field-block" v-if="idx === 0">
 						<text class="field-label required-star">手机号码</text>
 						<view class="input-box" v-if="!profilePanelKey">
-							<input class="field-input" type="number" maxlength="11" v-model="p.phone" placeholder="请输入手机号码" placeholder-style="color:#98A2A8" />
+							<input class="field-input" type="number" maxlength="11" v-model="p.phone" placeholder="请输入手机号码" placeholder-style="color:#98A2A8" @input="fetchPreview" />
 						</view>
 						<!-- 内嵌下拉展开期间降级为静态文本：让浮层下方不存在原生组件，规避遮挡 -->
 						<view class="input-box" v-else>
 							<text class="field-input field-input--static">{{ p.phone }}</text>
 						</view>
 					</view>
-					<view class="field-block" style="margin-bottom:0">
+					<view class="field-block" style="margin-bottom:0" v-if="idx === 0">
 						<text class="field-label required-star">身份证号</text>
 						<view class="input-box" v-if="!profilePanelKey">
 							<input class="field-input" maxlength="18" :value="p.idCard" :disabled="p.idCardUnavailable === true" placeholder="请输入18位身份证号码" placeholder-style="color:#98A2A8" @input="onIdCardInput($event, p._key)" @blur="onIdCardBlur($event, p._key)" />
@@ -371,6 +369,7 @@ import { getPassengerErrorMessage } from '../../utils/passenger-error-messages.j
 import { resolveInitialBookingDate } from '../../utils/booking-date-picker.js';
 import ChildSeniorPassengerPopup from '../../components/child-senior-passenger-popup.vue';
 import BookingDatePicker from '../../components/booking-date-picker.vue';
+import { TEMPORARY_COMPANION_ID_CARD } from '../../utils/booking-defaults.js';
 
 // UI 稳定标识自增序号：保证同页新增人员 _key 唯一（仅前端列表渲染用，不提交后端）
 let passengerKeySeq = 0;
@@ -511,9 +510,20 @@ export default {
 		}
 	},
 	computed: {
+		// 预览、校验、人数与下单共用数据：同行人仅采集姓名，证件使用固定占位值。
+		bookingPassengers() {
+			const mainPhone = this.contactPhone || '';
+			return this.formData.passengers.map((p, index) => ({
+				name: String(p.name || '').trim(),
+				phone: index === 0 ? String(p.phone || '').trim() : mainPhone,
+				idCard: index === 0 ? (p.idCard || '') : TEMPORARY_COMPANION_ID_CARD,
+				passengerType: index === 0 && (p.passengerType === 'child' || p.passengerType === 'senior') ? p.passengerType : 'adult',
+				idCardUnavailable: index === 0 && p.idCardUnavailable === true,
+			}));
+		},
 		// 人数区域只读汇总（人数唯一来源为 passengers.length）
 		personSummary() {
-			return summarizePassengers(this.formData.passengers, this.formData.bookingDate);
+			return summarizePassengers(this.bookingPassengers, this.formData.bookingDate);
 		},
 		// 姓名栏下拉浮层的列表：同名匹配项排在最前，其余常用人员依次跟在后面；
 		// 匹配项与列表同源（引用相等），无需额外去重键
@@ -563,11 +573,13 @@ export default {
 		// 各人员类型与年龄一致性错误（随人员/日期变化自动重算，不会保留过期错误）
 		ageMismatchMap() {
 			const map = {};
-			for (const p of this.formData.passengers) {
-				if (!p._key) continue;
+			for (let i = 0; i < this.bookingPassengers.length; i++) {
+				const p = this.bookingPassengers[i];
+				const key = this.formData.passengers[i]._key;
+				if (!key) continue;
 				const err = getPassengerTypeError(p, this.formData.bookingDate);
 				if (err) {
-					map[p._key] = err;
+					map[key] = err;
 				}
 			}
 			return map;
@@ -902,6 +914,7 @@ export default {
 			if (this.profileMatchesByKey[key] && this.profileMatchesByKey[key].length) {
 				delete this.profileMatchesByKey[key];
 			}
+			this.fetchPreview();
 		},
 		// 姓名失焦：仅在手机号与身份证号均为空时建立匹配结果，避免覆盖用户已手动填写的内容
 		onPassengerNameBlur(key) {
@@ -978,7 +991,7 @@ export default {
 		// 竞态锁：序号法（每次自增，回调比对丢弃过期请求）+ 100ms debounce 合并连续输入
 		// 未完整时不请求后端（半成品身份证只有前端即时提示）；失败时展示稳定错误码文案并禁止提交
 		fetchPreview() {
-			const ps = this.formData.passengers || [];
+			const ps = this.bookingPassengers;
 			const allComplete = ps.length > 0 && ps.every((p, i) => this.isPassengerCompleteForPreview(p, i === 0));
 			if (!allComplete || !this.formData.bookingDate) {
 				this.previewResult = null;
@@ -1010,7 +1023,7 @@ export default {
 		//     能自愈就不要让他手动重来。
 		runPreview() {
 			const seq = this._previewSeq;
-			const ps = this.formData.passengers || [];
+			const ps = this.bookingPassengers;
 			request({
 				method: 'POST',
 				url: '/bookings/preview',
@@ -1281,10 +1294,9 @@ export default {
 				return false;
 			}
 
-			// 验证每位出行人员（主出行人手机号与身份证必填；同行人只需姓名+身份证，手机号提交时补主出行人的；
-			// 儿童/老人按身份证或暂时无法提供二选一）
-			for (let i = 0; i < this.formData.passengers.length; i++) {
-				const p = this.formData.passengers[i];
+			// 主联系人填写真实信息；同行人只填姓名，证件和手机号来自统一请求数据。
+			for (let i = 0; i < this.bookingPassengers.length; i++) {
+				const p = this.bookingPassengers[i];
 				const label = `第${i + 1}位出行人`;
 				if (!p.name || !p.name.trim()) {
 					uni.showToast({ title: `请输入${label}姓名`, icon: 'none' });
@@ -1307,7 +1319,7 @@ export default {
 						return false;
 					}
 					// 类型与年龄不符（含日期变化后的重算结果）时禁止提交，要求修改身份证或切换类型
-					const typeErr = this.ageMismatchMap[p._key];
+					const typeErr = this.ageMismatchMap[this.formData.passengers[i]._key];
 					if (typeErr) {
 						uni.showToast({ title: typeErr, icon: 'none', duration: 2000 });
 						return false;
@@ -1393,16 +1405,8 @@ export default {
 
 			// 快照提交前的 preview 状态，用于判定是否需要二次确认（preview 免费 vs 创建收费）
 			const previewSnapshot = this.previewResult;
-			// 提交净化：白名单字段，不提交 _key、idCardError 等 UI 状态；人数始终为净化后数组长度
-			// 同行人不填写手机号，统一补充主出行人的号码（contactPhone 即主出行人的有效号码）
-			const mainPhone = this.contactPhone || '';
-			const sanitizedPassengers = this.formData.passengers.map((p, i) => ({
-				name: String(p.name || '').trim(),
-				phone: i === 0 ? String(p.phone || '').trim() : mainPhone,
-				idCard: p.idCard || '',
-				passengerType: p.passengerType === 'child' || p.passengerType === 'senior' ? p.passengerType : 'adult',
-				idCardUnavailable: p.idCardUnavailable === true,
-			}));
+			// 与费用预览使用完全相同的白名单和同行人占位证件。
+			const sanitizedPassengers = this.bookingPassengers;
 			const submitData = {
 				passengers: sanitizedPassengers,
 				bookingDate: this.formData.bookingDate,
@@ -1556,6 +1560,7 @@ export default {
 					this.profileMatchesByKey = {};
 					this.formData.licensePlate = d.licensePlate || '';
 					this.formData.vehicleType = d.vehicleType || 'smallCar';
+					this.fetchPreview();
 				}
 			})
 		}

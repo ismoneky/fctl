@@ -419,7 +419,7 @@
 		},
 		computed: {
 			licensePlateText() {
-				return getBookingLicensePlateText(this.formData, this.passengerList);
+				return getBookingLicensePlateText(this.formData);
 			},
 			bookingDisplayStatus() {
 				return getBookingDisplayStatus(this.formData);

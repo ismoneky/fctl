@@ -7,12 +7,9 @@ import * as idCardInput from '../utils/id-card-input.js';
 import { validateIdCard } from '../utils/validator.js';
 import { findExactProfileMatches } from '../utils/profile-matcher.js';
 import { getPassengerErrorMessage } from '../utils/passenger-error-messages.js';
+import * as bookingDefaults from '../utils/booking-defaults.js';
 
-// 预约页：车牌号与同行人证件都由用户真实填写，预览与下单提交同一份数据。
-//
-// 背景：曾经有一版「临时简化」——车牌号固定为占位值、同行人只填姓名（证件与手机号取系统占位），
-// 现已恢复为真实采集。占位值只剩详情页展示层的 `--` 判断（utils/booking-defaults.js +
-// utils/passenger-display.js），本文件不覆盖那部分（见 passenger-display.test.js）。
+// 预约页：车牌号由用户真实填写，同行人只填姓名；预览与下单使用同一份占位证件数据。
 //
 // 这里执行预约页的真实方法；只替换网络、小程序 API 和定时器，不创建真实订单。
 function bookingForm(booking) {
@@ -28,6 +25,7 @@ function bookingForm(booking) {
 		module: { exports: {} },
 		...pricing,
 		...idCardInput,
+		...bookingDefaults,
 		validateIdCardStrict: validateIdCard,
 		findExactProfileMatches,
 		getPassengerErrorMessage,
@@ -77,7 +75,7 @@ function bookingForm(booking) {
 	};
 }
 
-test('同行人真实证件与手填车牌：预览与下单提交同一份数据', async () => {
+test('同行人身份证统一占位，手填车牌与预览下单保持一致', async () => {
 	const { page, requests, flushPreview } = bookingForm();
 	page.addAdultPassenger();
 	const companion = page.formData.passengers[1];
@@ -90,33 +88,36 @@ test('同行人真实证件与手填车牌：预览与下单提交同一份数�
 	const preview = requests.find((request) => request.url === '/bookings/preview');
 	assert.equal(preview.data.licensePlate, '京A12345');
 	assert.equal(preview.data.passengers[0].idCard, '110101199001011237');
-	// 同行人证件不再被系统占位替换
-	assert.equal(preview.data.passengers[1].idCard, '110101199002022237');
-	assert.equal(preview.data.passengers[1].name, ' 同行甲 ');
+	assert.equal(preview.data.passengers[1].idCard, bookingDefaults.TEMPORARY_COMPANION_ID_CARD);
+	assert.equal(preview.data.passengers[1].name, '同行甲');
 
 	page.handleSubmit();
 	const submitted = requests.find((request) => request.url === '/bookings');
 	assert.ok(submitted, '信息完整时应能提交订单');
-	// 提交净化：同行人手机号补主出行人的号码，证件取各自真实填写值
+	// 提交净化：同行人手机号补主出行人的号码，旧证件不进入订单
 	assert.deepEqual(submitted.data.passengers, [
 		{ name: '联系人', phone: '13800000001', idCard: '110101199001011237', passengerType: 'adult', idCardUnavailable: false },
-		{ name: '同行甲', phone: '13800000001', idCard: '110101199002022237', passengerType: 'adult', idCardUnavailable: false },
+		{ name: '同行甲', phone: '13800000001', idCard: bookingDefaults.TEMPORARY_COMPANION_ID_CARD, passengerType: 'adult', idCardUnavailable: false },
 	]);
 	assert.equal(submitted.data.licensePlate, '京A12345');
 	assert.equal(submitted.data.personCount, 2);
-	// 备注只提交用户自己写的，不再拼接「系统占位」说明
 	assert.equal(submitted.data.remarks, '');
 });
 
-test('同行人身份证必填：缺失或校验位错误都在提交前被拦截', () => {
-	const { page } = bookingForm();
+test('同行人只填姓名即可预览下单；主联系人身份证仍必填', async () => {
+	const { page, requests, flushPreview } = bookingForm();
 	page.addAdultPassenger();
 	const companion = page.formData.passengers[1];
-	companion.name = '同行甲';
-	assert.equal(page.validateForm(), false, '同行人只有姓名不能通过校验');
+	page.onPassengerNameInput({ detail: { value: '同行甲' } }, companion._key);
+	assert.equal(page.validateForm(), true);
+	await flushPreview();
+	assert.equal(page.previewState, 'success');
+	assert.equal(requests.find((request) => request.url === '/bookings/preview').data.passengers[1].idCard, bookingDefaults.TEMPORARY_COMPANION_ID_CARD);
+	page.handleSubmit();
+	assert.equal(requests.find((request) => request.url === '/bookings').data.passengers[1].idCard, bookingDefaults.TEMPORARY_COMPANION_ID_CARD);
 
 	companion.idCard = '410621199908042030'; // 校验位错误
-	assert.equal(page.validateForm(), false);
+	assert.equal(page.validateForm(), true, '隐藏的旧证件不应阻止提交');
 
 	companion.idCard = '110101199003031231';
 	assert.equal(page.validateForm(), true);
@@ -128,22 +129,22 @@ test('同行人身份证必填：缺失或校验位错误都在提交前被拦�
 	}
 });
 
-test('儿童同行人可勾选「暂时无法提供身份证」，类型与年龄不符仍禁止提交', () => {
+test('旧儿童同行人按普通同行人占位提交，不沿用旧年龄优惠', () => {
 	const { page } = bookingForm();
 	page.addAdultPassenger();
 	const companion = page.formData.passengers[1];
 	Object.assign(companion, { name: '小童', passengerType: 'child', idCardUnavailable: true, idCard: '' });
-	assert.equal(page.validateForm(), true, '儿童允许暂时无法提供身份证');
-	assert.equal(page.personSummary.child, 1);
+	assert.equal(page.validateForm(), true, '旧儿童同行人无需再提供身份证');
+	assert.equal(page.personSummary.child, 0);
 
-	// 换成成年人证件后类型不符（13 岁以上不再算儿童），标红并阻止提交
+	// 隐藏的旧类型和旧证件均不影响当前普通同行人的校验
 	companion.idCardUnavailable = false;
 	companion.idCard = '110101199001011237';
-	assert.equal(page.ageMismatchMap[companion._key], '身份证年龄不符合13岁及以下儿童条件');
-	assert.equal(page.validateForm(), false);
+	assert.equal(page.ageMismatchMap[companion._key], undefined);
+	assert.equal(page.validateForm(), true);
 });
 
-test('再次预约回填旧车牌与真实证件，且不修改原订单对象', async () => {
+test('再次预约保留旧车牌，同行人旧证件不进入新订单，且不修改原订单对象', async () => {
 	const original = {
 		licensePlate: '京A12345', vehicleType: 'smallCar',
 		passengers: [
@@ -165,7 +166,7 @@ test('再次预约回填旧车牌与真实证件，且不修改原订单对象',
 	const submitted = requests.find((request) => request.url === '/bookings');
 	assert.ok(submitted);
 	assert.equal(submitted.data.licensePlate, '京A12345');
-	assert.equal(submitted.data.passengers[1].idCard, '110101199002022237');
+	assert.equal(submitted.data.passengers[1].idCard, bookingDefaults.TEMPORARY_COMPANION_ID_CARD);
 	assert.equal(JSON.stringify(original), snapshot);
 });
 

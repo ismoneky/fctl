@@ -167,7 +167,7 @@
       </view>
 
       <!-- 联系方式 -->
-      <text class="contact-tip">如有问题可直接联系：0392-6878889，15670077072</text>
+      <text class="contact-tip">如有问题可直接联系：0392-6878889</text>
     </view>
     <!-- 导览 tab 暂时隐藏后，我的的下标由 3 变为 2（恢复导览时改回 3） -->
     <my-tab-bar :current="2" :unread="unreadCount"></my-tab-bar>
